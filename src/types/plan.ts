@@ -1,5 +1,11 @@
 export type TrackedLift = 'bench' | 'squat' | 'deadlift' | 'clean';
 
+export type LiftCategory =
+  | 'Upper Push'
+  | 'Lower Push'
+  | 'Upper Pull'
+  | 'Lower Pull';
+
 export type Phase =
   | 'Foundation'
   | 'Deload'
@@ -40,6 +46,7 @@ export interface Exercise {
   cue: string;
   trackedLift?: TrackedLift;
   optional?: boolean;
+  fromCatalog?: boolean;
 }
 
 export interface WorkoutTemplate {
@@ -79,6 +86,25 @@ export interface WorkoutLog {
   date: string;
   templateId: string;
   entries: SetEntry[];
+}
+
+/** Per-day customizations on top of the scheduled template. */
+export interface DayMod {
+  added: Exercise[];
+  /** original template exercise id -> replacement exercise */
+  swaps: Record<string, Exercise>;
+  removed: string[];
+}
+
+export type DayMods = Record<string, DayMod>;
+
+export interface CatalogLift {
+  id: string;
+  name: string;
+  category: LiftCategory;
+  trackedLift?: TrackedLift;
+  defaultSets: number;
+  defaultReps: string;
 }
 
 export type AppView =

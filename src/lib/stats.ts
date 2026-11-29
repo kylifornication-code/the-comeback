@@ -1,4 +1,4 @@
-import type { Goal, Plan, TrackedLift, WorkoutLog, WorkoutTemplate } from '../types/plan';
+import type { Exercise, Goal, Plan, TrackedLift, WorkoutLog } from '../types/plan';
 
 export type DayCompletion = 'none' | 'partial' | 'done';
 
@@ -10,12 +10,12 @@ export interface LiftPoint {
 
 /** Required (non-optional) exercises must have every set marked done for `done`. */
 export function getDayCompletion(
-  template: WorkoutTemplate | undefined,
+  exercises: Exercise[],
   log: WorkoutLog | undefined,
 ): DayCompletion {
-  if (!template) return 'none';
+  if (exercises.length === 0) return 'none';
 
-  const required = template.exercises.filter((exercise) => !exercise.optional);
+  const required = exercises.filter((exercise) => !exercise.optional);
   if (required.length === 0) return 'none';
 
   const doneKeys = new Set(
@@ -85,4 +85,56 @@ export function goalProgress(goal: Goal, points: LiftPoint[]) {
 export function epley1RM(weight: number, reps: number): number {
   if (reps <= 1) return weight;
   return Math.round(weight * (1 + reps / 30));
+}
+
+export interface PriorSet {
+  setIndex: number;
+  weight: number;
+  reps: number | null;
+}
+
+export interface LastPerformance {
+  date: string;
+  sets: PriorSet[];
+}
+
+/** Most recent completed sets for an exercise before the given date. */
+export function getLastPerformance(
+  logs: WorkoutLog[],
+  exerciseId: string,
+  beforeDate: string,
+): LastPerformance | null {
+  const prior = [...logs]
+    .filter((log) => log.date < beforeDate)
+    .sort((a, b) => b.date.localeCompare(a.date));
+
+  for (const log of prior) {
+    const sets = log.entries
+      .filter(
+        (entry) =>
+          entry.exerciseId === exerciseId &&
+          entry.done &&
+          entry.weight != null,
+      )
+      .sort((a, b) => a.setIndex - b.setIndex)
+      .map((entry) => ({
+        setIndex: entry.setIndex,
+        weight: entry.weight as number,
+        reps: entry.reps,
+      }));
+
+    if (sets.length > 0) {
+      return { date: log.date, sets };
+    }
+  }
+
+  return null;
+}
+
+export function formatPriorSets(sets: PriorSet[]): string {
+  return sets
+    .map((set) =>
+      set.reps != null ? `${set.weight}×${set.reps}` : `${set.weight} lb`,
+    )
+    .join(' · ');
 }

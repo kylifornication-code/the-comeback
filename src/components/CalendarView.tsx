@@ -13,12 +13,14 @@ import {
 } from 'date-fns';
 import { useMemo, useState } from 'react';
 import { useComebackStore } from '../app/store';
+import { getEffectiveExercises } from '../lib/day-exercises';
 import { getTemplateForDate, getWeekForDate } from '../lib/schedule';
 import { getDayCompletion, type DayCompletion } from '../lib/stats';
 
 export function CalendarView() {
   const plan = useComebackStore((s) => s.plan);
   const logs = useComebackStore((s) => s.logs);
+  const dayMods = useComebackStore((s) => s.dayMods);
   const setView = useComebackStore((s) => s.setView);
   const [cursor, setCursor] = useState(() => startOfMonth(parseISO(plan.startDate)));
 
@@ -34,11 +36,12 @@ export function CalendarView() {
 
     for (const entry of plan.schedule) {
       const template = plan.templates.find((t) => t.id === entry.templateId);
-      map.set(entry.date, getDayCompletion(template, logsByDate.get(entry.date)));
+      const exercises = getEffectiveExercises(template, dayMods[entry.date]);
+      map.set(entry.date, getDayCompletion(exercises, logsByDate.get(entry.date)));
     }
 
     return map;
-  }, [logs, plan]);
+  }, [logs, plan, dayMods]);
 
   return (
     <div className="animate-fade-up space-y-4">

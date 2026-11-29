@@ -1,8 +1,11 @@
 import { format, parseISO } from 'date-fns';
 import { useMemo, useState } from 'react';
 import { useComebackStore } from '../app/store';
+import { getEffectiveExercises } from '../lib/day-exercises';
 import { getTemplateForDate, getWeekForDate } from '../lib/schedule';
+import { formatPriorSets, getLastPerformance } from '../lib/stats';
 import type { Exercise, LoadValue, TrackedLift } from '../types/plan';
+import { LiftCatalogPicker } from './LiftCatalogPicker';
 
 function plannedLoad(
   lift: TrackedLift | undefined,
@@ -27,17 +30,46 @@ function parseRepHint(reps: string): number | null {
   return match ? Number(match[1]) : null;
 }
 
+type PickerMode =
+  | { type: 'add' }
+  | { type: 'swap'; originalId: string }
+  | null;
+
 export function DayWorkout({ date }: { date: string }) {
   const plan = useComebackStore((s) => s.plan);
   const logs = useComebackStore((s) => s.logs);
+  const dayMods = useComebackStore((s) => s.dayMods);
   const upsertSet = useComebackStore((s) => s.upsertSet);
   const moveSession = useComebackStore((s) => s.moveSession);
+  const addExerciseToDay = useComebackStore((s) => s.addExerciseToDay);
+  const swapExerciseOnDay = useComebackStore((s) => s.swapExerciseOnDay);
+  const removeExerciseFromDay = useComebackStore((s) => s.removeExerciseFromDay);
   const setView = useComebackStore((s) => s.setView);
 
   const template = getTemplateForDate(plan, date);
   const week = getWeekForDate(plan, date);
   const log = logs.find((l) => l.date === date);
+  const mod = dayMods[date];
   const [moveTo, setMoveTo] = useState('');
+  const [picker, setPicker] = useState<PickerMode>(null);
+
+  const exercises = useMemo(
+    () => getEffectiveExercises(template, mod),
+    [template, mod],
+  );
+
+  const addedIds = useMemo(
+    () => new Set(mod?.added.map((exercise) => exercise.id) ?? []),
+    [mod],
+  );
+
+  const originalIdByCurrent = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const [originalId, replacement] of Object.entries(mod?.swaps ?? {})) {
+      map.set(replacement.id, originalId);
+    }
+    return map;
+  }, [mod]);
 
   const entryMap = useMemo(() => {
     const map = new Map<string, { weight: number | null; reps: number | null; done: boolean }>();
@@ -46,6 +78,14 @@ export function DayWorkout({ date }: { date: string }) {
     }
     return map;
   }, [log]);
+
+  const lastByExercise = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof getLastPerformance>>();
+    for (const exercise of exercises) {
+      map.set(exercise.id, getLastPerformance(logs, exercise.id, date));
+    }
+    return map;
+  }, [logs, exercises, date]);
 
   function updateSet(
     exercise: Exercise,
@@ -107,6 +147,12 @@ export function DayWorkout({ date }: { date: string }) {
     setView({ name: 'day', date: moveTo });
   }
 
+  function handleRemove(exercise: Exercise) {
+    const isAdded = addedIds.has(exercise.id);
+    const originalId = originalIdByCurrent.get(exercise.id) ?? exercise.id;
+    removeExerciseFromDay(date, isAdded ? exercise.id : originalId, isAdded);
+  }
+
   if (!template) {
     return (
       <div className="animate-fade-up space-y-4">
@@ -144,11 +190,20 @@ export function DayWorkout({ date }: { date: string }) {
 
       <div className="aj-panel overflow-hidden rounded-sm">
         <div className="aj-stripe h-2" />
-        <div className="space-y-1 p-5">
-          <p className="text-xs font-bold uppercase tracking-[0.2em] text-[var(--text-muted)]">
-            Average Joe&apos;s Floor · {format(parseISO(date), 'EEEE, MMM d')}
-          </p>
-          <h2 className="font-display text-5xl text-[var(--accent)]">{template.name}</h2>
+        <div className="flex flex-wrap items-end justify-between gap-3 p-5">
+          <div className="space-y-1">
+            <p className="text-xs font-bold uppercase tracking-[0.2em] text-[var(--text-muted)]">
+              Average Joe&apos;s Floor · {format(parseISO(date), 'EEEE, MMM d')}
+            </p>
+            <h2 className="font-display text-5xl text-[var(--accent)]">{template.name}</h2>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPicker({ type: 'add' })}
+            className="rounded-sm bg-[var(--accent)] px-4 py-2 font-bold uppercase tracking-wide text-white"
+          >
+            Add lift
+          </button>
         </div>
       </div>
 
@@ -178,35 +233,73 @@ export function DayWorkout({ date }: { date: string }) {
       </div>
 
       <div className="space-y-4">
-        {template.exercises.map((exercise) => {
+        {exercises.map((exercise) => {
           const hint = plannedLoad(
             exercise.trackedLift,
             week?.loads,
             week?.loads.clean,
             exercise.id,
           );
+          const last = lastByExercise.get(exercise.id) ?? null;
+          const lastBySet = new Map(last?.sets.map((set) => [set.setIndex, set]) ?? []);
+          const isAdded = addedIds.has(exercise.id);
+          const isSwapped = originalIdByCurrent.has(exercise.id);
+          const swapOriginalId = originalIdByCurrent.get(exercise.id) ?? exercise.id;
+
           return (
-            <section key={exercise.id} className="aj-panel rounded-sm p-4">
+            <section key={`${swapOriginalId}-${exercise.id}`} className="aj-panel rounded-sm p-4">
               <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
                 <div>
                   <h3 className="font-display text-3xl leading-none">{exercise.name}</h3>
                   <p className="mt-1 text-sm text-[var(--text-muted)]">
                     {exercise.sets} × {exercise.reps}
                     {exercise.optional ? ' · optional' : ''}
+                    {isAdded ? ' · added today' : ''}
+                    {isSwapped ? ' · swapped today' : ''}
                   </p>
                   <p className="mt-1 text-sm text-[var(--text-muted)]">{exercise.cue}</p>
+                  {last && (
+                    <p className="mt-2 text-sm font-semibold text-[var(--aj-navy)] dark:text-[var(--stripe)]">
+                      Last · {format(parseISO(last.date), 'MMM d')}:{' '}
+                      {formatPriorSets(last.sets)}
+                    </p>
+                  )}
                 </div>
-                {hint && (
-                  <div className="rounded-sm border-2 border-[var(--accent)] px-2 py-1 text-sm font-bold text-[var(--accent)]">
-                    Target {hint}
+                <div className="flex flex-col items-end gap-2">
+                  {hint && (
+                    <div className="rounded-sm border-2 border-[var(--accent)] px-2 py-1 text-sm font-bold text-[var(--accent)]">
+                      Target {hint}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPicker({
+                          type: 'swap',
+                          originalId: isAdded ? exercise.id : swapOriginalId,
+                        })
+                      }
+                      className="rounded-sm border-2 border-[var(--border)] px-2 py-1 text-xs font-bold uppercase"
+                    >
+                      Swap
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRemove(exercise)}
+                      className="rounded-sm border-2 border-[var(--accent)] px-2 py-1 text-xs font-bold uppercase text-[var(--accent)]"
+                    >
+                      Remove
+                    </button>
                   </div>
-                )}
+                </div>
               </div>
 
               <div className="space-y-2">
                 {Array.from({ length: exercise.sets }, (_, i) => {
                   const key = `${exercise.id}-${i}`;
                   const entry = entryMap.get(key);
+                  const prior = lastBySet.get(i);
                   return (
                     <div
                       key={key}
@@ -215,33 +308,43 @@ export function DayWorkout({ date }: { date: string }) {
                       <span className="font-display text-2xl text-[var(--accent)]">
                         {i + 1}
                       </span>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          className="h-10 w-10 rounded-sm border-2 border-[var(--border)] bg-[var(--bg-elevated)] text-lg font-bold"
-                          onClick={() => bumpWeight(exercise, i, -5)}
-                        >
-                          −
-                        </button>
-                        <input
-                          type="number"
-                          inputMode="decimal"
-                          placeholder="lb"
-                          value={entry?.weight ?? ''}
-                          onChange={(e) =>
-                            updateSet(exercise, i, {
-                              weight: e.target.value === '' ? null : Number(e.target.value),
-                            })
-                          }
-                          className="w-full min-w-0 rounded-sm border-2 border-[var(--border)] bg-[var(--bg-elevated)] px-2 py-2 text-center text-lg font-bold"
-                        />
-                        <button
-                          type="button"
-                          className="h-10 w-10 rounded-sm border-2 border-[var(--border)] bg-[var(--bg-elevated)] text-lg font-bold"
-                          onClick={() => bumpWeight(exercise, i, 5)}
-                        >
-                          +
-                        </button>
+                      <div className="flex flex-col gap-1">
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            className="h-10 w-10 rounded-sm border-2 border-[var(--border)] bg-[var(--bg-elevated)] text-lg font-bold"
+                            onClick={() => bumpWeight(exercise, i, -5)}
+                          >
+                            −
+                          </button>
+                          <input
+                            type="number"
+                            inputMode="decimal"
+                            placeholder="lb"
+                            value={entry?.weight ?? ''}
+                            onChange={(e) =>
+                              updateSet(exercise, i, {
+                                weight: e.target.value === '' ? null : Number(e.target.value),
+                              })
+                            }
+                            className="w-full min-w-0 rounded-sm border-2 border-[var(--border)] bg-[var(--bg-elevated)] px-2 py-2 text-center text-lg font-bold"
+                          />
+                          <button
+                            type="button"
+                            className="h-10 w-10 rounded-sm border-2 border-[var(--border)] bg-[var(--bg-elevated)] text-lg font-bold"
+                            onClick={() => bumpWeight(exercise, i, 5)}
+                          >
+                            +
+                          </button>
+                        </div>
+                        {prior && (
+                          <span className="pl-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                            Last{' '}
+                            {prior.reps != null
+                              ? `${prior.weight}×${prior.reps}`
+                              : `${prior.weight} lb`}
+                          </span>
+                        )}
                       </div>
                       <input
                         type="number"
@@ -253,12 +356,12 @@ export function DayWorkout({ date }: { date: string }) {
                             reps: e.target.value === '' ? null : Number(e.target.value),
                           })
                         }
-                        className="w-full rounded-sm border-2 border-[var(--border)] bg-[var(--bg-elevated)] px-2 py-2 text-center text-lg font-bold"
+                        className="w-full self-start rounded-sm border-2 border-[var(--border)] bg-[var(--bg-elevated)] px-2 py-2 text-center text-lg font-bold"
                       />
                       {i > 0 && (
                         <button
                           type="button"
-                          className="hidden rounded-sm border-2 border-[var(--border)] px-2 py-2 text-xs font-bold uppercase sm:block"
+                          className="hidden self-start rounded-sm border-2 border-[var(--border)] px-2 py-2 text-xs font-bold uppercase sm:block"
                           onClick={() => copyPrev(exercise, i)}
                         >
                           Copy
@@ -274,7 +377,7 @@ export function DayWorkout({ date }: { date: string }) {
                           })
                         }
                         className={[
-                          'rounded-sm px-3 py-2 text-xs font-bold uppercase tracking-wide',
+                          'self-start rounded-sm px-3 py-2 text-xs font-bold uppercase tracking-wide',
                           entry?.done
                             ? 'bg-[var(--success)] text-white'
                             : 'border-2 border-[var(--border)] bg-[var(--bg-elevated)]',
@@ -290,6 +393,20 @@ export function DayWorkout({ date }: { date: string }) {
           );
         })}
       </div>
+
+      {picker && (
+        <LiftCatalogPicker
+          title={picker.type === 'add' ? 'Add lift' : 'Swap lift'}
+          templateName={template.name}
+          excludeIds={exercises.map((exercise) => exercise.id)}
+          onClose={() => setPicker(null)}
+          onSelect={(exercise) => {
+            if (picker.type === 'add') addExerciseToDay(date, exercise);
+            else swapExerciseOnDay(date, picker.originalId, exercise);
+            setPicker(null);
+          }}
+        />
+      )}
     </div>
   );
 }

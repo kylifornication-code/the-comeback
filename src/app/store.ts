@@ -2,8 +2,9 @@ import { openDB, type IDBPDatabase } from 'idb';
 import { create } from 'zustand';
 import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware';
 import { createSeedPlan } from '../data/seed-plan';
+import { emptyDayMod } from '../lib/day-exercises';
 import { moveWorkout, withGeneratedSchedule } from '../lib/schedule';
-import type { AppView, Plan, SetEntry, WorkoutLog } from '../types/plan';
+import type { AppView, DayMod, DayMods, Exercise, Plan, SetEntry, WorkoutLog } from '../types/plan';
 
 type ThemeMode = 'light' | 'dark';
 
@@ -13,12 +14,16 @@ interface ComebackState {
   view: AppView;
   plan: Plan;
   logs: WorkoutLog[];
+  dayMods: DayMods;
   setHydrated: (value: boolean) => void;
   setTheme: (theme: ThemeMode) => void;
   setView: (view: AppView) => void;
   setPlan: (plan: Plan) => void;
   updatePlan: (updater: (plan: Plan) => Plan) => void;
   moveSession: (fromDate: string, toDate: string) => void;
+  addExerciseToDay: (date: string, exercise: Exercise) => void;
+  swapExerciseOnDay: (date: string, originalId: string, replacement: Exercise) => void;
+  removeExerciseFromDay: (date: string, exerciseId: string, isAdded: boolean) => void;
   upsertSet: (
     date: string,
     templateId: string,
@@ -74,6 +79,25 @@ function applyTheme(theme: ThemeMode) {
   }
 }
 
+function ensureMod(dayMods: DayMods, date: string): DayMod {
+  return dayMods[date] ? structuredClone(dayMods[date]) : emptyDayMod();
+}
+
+function pruneMod(mod: DayMod): DayMod | null {
+  if (mod.added.length === 0 && mod.removed.length === 0 && Object.keys(mod.swaps).length === 0) {
+    return null;
+  }
+  return mod;
+}
+
+function writeMod(dayMods: DayMods, date: string, mod: DayMod): DayMods {
+  const next = { ...dayMods };
+  const pruned = pruneMod(mod);
+  if (!pruned) delete next[date];
+  else next[date] = pruned;
+  return next;
+}
+
 export const useComebackStore = create<ComebackState>()(
   persist(
     (set, get) => ({
@@ -82,6 +106,7 @@ export const useComebackStore = create<ComebackState>()(
       view: { name: 'calendar' },
       plan: createSeedPlan(),
       logs: [],
+      dayMods: {},
       setHydrated: (value) => set({ hydrated: value }),
       setTheme: (theme) => {
         applyTheme(theme);
@@ -92,12 +117,67 @@ export const useComebackStore = create<ComebackState>()(
       updatePlan: (updater) =>
         set((state) => ({ plan: withGeneratedSchedule(updater(state.plan)) })),
       moveSession: (fromDate, toDate) =>
-        set((state) => ({
-          plan: {
-            ...state.plan,
-            schedule: moveWorkout(state.plan.schedule, fromDate, toDate),
-          },
-        })),
+        set((state) => {
+          const dayMods = { ...state.dayMods };
+          const movingMod = dayMods[fromDate];
+          if (movingMod) {
+            delete dayMods[fromDate];
+            const target = dayMods[toDate];
+            dayMods[toDate] = target
+              ? {
+                  added: [...target.added, ...movingMod.added],
+                  swaps: { ...target.swaps, ...movingMod.swaps },
+                  removed: [...new Set([...target.removed, ...movingMod.removed])],
+                }
+              : movingMod;
+          }
+
+          return {
+            plan: {
+              ...state.plan,
+              schedule: moveWorkout(state.plan.schedule, fromDate, toDate),
+            },
+            dayMods,
+          };
+        }),
+      addExerciseToDay: (date, exercise) =>
+        set((state) => {
+          const mod = ensureMod(state.dayMods, date);
+          if (
+            mod.added.some((item) => item.id === exercise.id) ||
+            Object.values(mod.swaps).some((item) => item.id === exercise.id)
+          ) {
+            return state;
+          }
+          mod.added.push(exercise);
+          return { dayMods: writeMod(state.dayMods, date, mod) };
+        }),
+      swapExerciseOnDay: (date, originalId, replacement) =>
+        set((state) => {
+          const mod = ensureMod(state.dayMods, date);
+          const addedIdx = mod.added.findIndex((item) => item.id === originalId);
+          if (addedIdx >= 0) {
+            mod.added[addedIdx] = replacement;
+          } else {
+            mod.swaps[originalId] = replacement;
+            mod.removed = mod.removed.filter((id) => id !== originalId);
+          }
+          return { dayMods: writeMod(state.dayMods, date, mod) };
+        }),
+      removeExerciseFromDay: (date, exerciseId, isAdded) =>
+        set((state) => {
+          const mod = ensureMod(state.dayMods, date);
+          if (isAdded) {
+            mod.added = mod.added.filter((item) => item.id !== exerciseId);
+          } else {
+            // exerciseId is the template original id — drop any swap and hide for today
+            delete mod.swaps[exerciseId];
+            if (!mod.removed.includes(exerciseId)) {
+              mod.removed.push(exerciseId);
+            }
+          }
+          return { dayMods: writeMod(state.dayMods, date, mod) };
+        }),
       upsertSet: (date, templateId, entry) =>
         set((state) => {
           const existing = state.logs.find((l) => l.date === date);
@@ -128,10 +208,11 @@ export const useComebackStore = create<ComebackState>()(
       exportData: () =>
         JSON.stringify(
           {
-            version: 1,
+            version: 2,
             exportedAt: new Date().toISOString(),
             plan: get().plan,
             logs: get().logs,
+            dayMods: get().dayMods,
             theme: get().theme,
           },
           null,
@@ -141,12 +222,14 @@ export const useComebackStore = create<ComebackState>()(
         const data = JSON.parse(json) as {
           plan?: Plan;
           logs?: WorkoutLog[];
+          dayMods?: DayMods;
           theme?: ThemeMode;
         };
         if (!data.plan) throw new Error('Missing plan in import');
         set({
           plan: withGeneratedSchedule(data.plan),
           logs: data.logs ?? [],
+          dayMods: data.dayMods ?? {},
           theme: data.theme ?? get().theme,
         });
         if (data.theme) applyTheme(data.theme);
@@ -155,6 +238,7 @@ export const useComebackStore = create<ComebackState>()(
         set({
           plan: createSeedPlan(),
           logs: [],
+          dayMods: {},
           view: { name: 'calendar' },
         }),
     }),
@@ -165,6 +249,7 @@ export const useComebackStore = create<ComebackState>()(
         theme: state.theme,
         plan: state.plan,
         logs: state.logs,
+        dayMods: state.dayMods,
       }),
       onRehydrateStorage: () => (state) => {
         if (state) {
