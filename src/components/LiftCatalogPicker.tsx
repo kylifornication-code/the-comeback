@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   LIFT_CATALOG,
   LIFT_CATEGORIES,
@@ -37,16 +38,39 @@ export function LiftCatalogPicker({
     });
   }, [category, query, excluded]);
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-3 sm:items-center">
+  useEffect(() => {
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previous;
+    };
+  }, []);
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') onClose();
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-3"
+      style={{ top: 0, left: 0, right: 0, bottom: 0 }}
+      onClick={onClose}
+    >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="aj-panel flex max-h-[85dvh] w-full max-w-lg flex-col overflow-hidden rounded-sm"
+        className="aj-panel flex max-h-[min(85dvh,720px)] w-full max-w-lg flex-col overflow-hidden rounded-sm"
+        onClick={(event) => event.stopPropagation()}
       >
-        <div className="aj-stripe h-2" />
-        <div className="flex items-start justify-between gap-3 border-b-2 border-[var(--border)] p-4">
+        <div className="aj-stripe h-2 shrink-0" />
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b-2 border-[var(--border)] p-4">
           <div>
             <h3 className="font-display text-3xl text-[var(--accent)]">{title}</h3>
             <p className="text-sm text-[var(--text-muted)]">
@@ -62,7 +86,7 @@ export function LiftCatalogPicker({
           </button>
         </div>
 
-        <div className="space-y-3 border-b-2 border-[var(--border)] p-4">
+        <div className="shrink-0 space-y-3 border-b-2 border-[var(--border)] p-4">
           <input
             type="search"
             value={query}
@@ -101,7 +125,7 @@ export function LiftCatalogPicker({
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-2">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
           {lifts.length === 0 ? (
             <p className="p-4 text-sm text-[var(--text-muted)]">No lifts match that search.</p>
           ) : (
@@ -128,6 +152,7 @@ export function LiftCatalogPicker({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
