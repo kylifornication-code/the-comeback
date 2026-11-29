@@ -3,9 +3,10 @@ import { useMemo, useState } from 'react';
 import { useComebackStore } from '../app/store';
 import { getEffectiveExercises } from '../lib/day-exercises';
 import { getTemplateForDate, getWeekForDate } from '../lib/schedule';
-import { formatPriorSets, getLastPerformance } from '../lib/stats';
+import { formatPriorSets, getLastPerformance, type PriorSet } from '../lib/stats';
 import type { Exercise, LoadValue, TrackedLift } from '../types/plan';
 import { LiftCatalogPicker } from './LiftCatalogPicker';
+import { RestTimer, suggestRestSeconds } from './RestTimer';
 
 function plannedLoad(
   lift: TrackedLift | undefined,
@@ -52,6 +53,11 @@ export function DayWorkout({ date }: { date: string }) {
   const mod = dayMods[date];
   const [moveTo, setMoveTo] = useState('');
   const [picker, setPicker] = useState<PickerMode>(null);
+  const [rest, setRest] = useState<{ endsAt: number; label: string } | null>(null);
+
+  function startRest(seconds: number, label: string) {
+    setRest({ endsAt: Date.now() + seconds * 1000, label });
+  }
 
   const exercises = useMemo(
     () => getEffectiveExercises(template, mod),
@@ -141,6 +147,48 @@ export function DayWorkout({ date }: { date: string }) {
     });
   }
 
+  function resolvePrior(
+    setIndex: number,
+    lastBySet: Map<number, PriorSet>,
+    lastSets: PriorSet[] | undefined,
+  ): PriorSet | null {
+    return lastBySet.get(setIndex) ?? lastSets?.at(-1) ?? null;
+  }
+
+  function applyPrior(
+    exercise: Exercise,
+    setIndex: number,
+    prior: PriorSet,
+    weightDelta = 0,
+  ) {
+    updateSet(exercise, setIndex, {
+      weight: Math.max(0, prior.weight + weightDelta),
+      reps: prior.reps ?? parseRepHint(exercise.reps),
+    });
+  }
+
+  function applyPriorAll(exercise: Exercise, lastSets: PriorSet[], weightDelta = 0) {
+    for (let i = 0; i < exercise.sets; i += 1) {
+      const prior = lastSets.find((set) => set.setIndex === i) ?? lastSets.at(-1);
+      if (!prior) continue;
+      applyPrior(exercise, i, prior, weightDelta);
+    }
+  }
+
+  function toggleDone(exercise: Exercise, setIndex: number) {
+    const key = `${exercise.id}-${setIndex}`;
+    const entry = entryMap.get(key);
+    const markingDone = !entry?.done;
+    updateSet(exercise, setIndex, {
+      done: markingDone,
+      weight: entry?.weight ?? null,
+      reps: entry?.reps ?? parseRepHint(exercise.reps),
+    });
+    if (markingDone) {
+      startRest(suggestRestSeconds(exercise), `Set ${setIndex + 1}`);
+    }
+  }
+
   function handleMove() {
     if (!moveTo || !template) return;
     moveSession(date, moveTo);
@@ -172,7 +220,7 @@ export function DayWorkout({ date }: { date: string }) {
   }
 
   return (
-    <div className="animate-fade-up space-y-4">
+    <div className={['animate-fade-up space-y-4', rest ? 'pb-28' : ''].join(' ')}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <button
           type="button"
@@ -259,10 +307,28 @@ export function DayWorkout({ date }: { date: string }) {
                   </p>
                   <p className="mt-1 text-sm text-[var(--text-muted)]">{exercise.cue}</p>
                   {last && (
-                    <p className="mt-2 text-sm font-semibold text-[var(--aj-navy)] dark:text-[var(--stripe)]">
-                      Last · {format(parseISO(last.date), 'MMM d')}:{' '}
-                      {formatPriorSets(last.sets)}
-                    </p>
+                    <div className="mt-2 space-y-2">
+                      <p className="text-sm font-semibold text-[var(--aj-navy)] dark:text-[var(--stripe)]">
+                        Last · {format(parseISO(last.date), 'MMM d')}:{' '}
+                        {formatPriorSets(last.sets)}
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => applyPriorAll(exercise, last.sets)}
+                          className="rounded-sm border-2 border-[var(--border)] bg-[var(--bg-muted)] px-2 py-1 text-xs font-bold uppercase"
+                        >
+                          Use last
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => applyPriorAll(exercise, last.sets, 5)}
+                          className="rounded-sm border-2 border-[var(--accent)] px-2 py-1 text-xs font-bold uppercase text-[var(--accent)]"
+                        >
+                          +5 from last
+                        </button>
+                      </div>
+                    </div>
                   )}
                 </div>
                 <div className="flex flex-col items-end gap-2">
@@ -337,14 +403,35 @@ export function DayWorkout({ date }: { date: string }) {
                             +
                           </button>
                         </div>
-                        {prior && (
-                          <span className="pl-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
-                            Last{' '}
-                            {prior.reps != null
-                              ? `${prior.weight}×${prior.reps}`
-                              : `${prior.weight} lb`}
-                          </span>
-                        )}
+                        {(() => {
+                          const priorForSet = resolvePrior(i, lastBySet, last?.sets);
+                          if (!priorForSet && !prior) return null;
+                          const source = priorForSet ?? prior!;
+                          return (
+                            <div className="flex flex-wrap items-center gap-1 pl-1">
+                              <span className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                                Last{' '}
+                                {source.reps != null
+                                  ? `${source.weight}×${source.reps}`
+                                  : `${source.weight} lb`}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => applyPrior(exercise, i, source)}
+                                className="rounded-sm border border-[var(--border)] px-1.5 py-0.5 text-[10px] font-bold uppercase"
+                              >
+                                Use
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => applyPrior(exercise, i, source, 5)}
+                                className="rounded-sm border border-[var(--accent)] px-1.5 py-0.5 text-[10px] font-bold uppercase text-[var(--accent)]"
+                              >
+                                +5
+                              </button>
+                            </div>
+                          );
+                        })()}
                       </div>
                       <input
                         type="number"
@@ -369,13 +456,7 @@ export function DayWorkout({ date }: { date: string }) {
                       )}
                       <button
                         type="button"
-                        onClick={() =>
-                          updateSet(exercise, i, {
-                            done: !entry?.done,
-                            weight: entry?.weight ?? null,
-                            reps: entry?.reps ?? parseRepHint(exercise.reps),
-                          })
-                        }
+                        onClick={() => toggleDone(exercise, i)}
                         className={[
                           'self-start rounded-sm px-3 py-2 text-xs font-bold uppercase tracking-wide',
                           entry?.done
@@ -393,6 +474,22 @@ export function DayWorkout({ date }: { date: string }) {
           );
         })}
       </div>
+
+      {rest && (
+        <RestTimer
+          endsAt={rest.endsAt}
+          label={rest.label}
+          onDismiss={() => setRest(null)}
+          onAddSeconds={(seconds) =>
+            setRest((current) =>
+              current
+                ? { ...current, endsAt: Math.max(Date.now(), current.endsAt) + seconds * 1000 }
+                : current,
+            )
+          }
+          onRestart={(seconds) => startRest(seconds, rest.label)}
+        />
+      )}
 
       {picker && (
         <LiftCatalogPicker
